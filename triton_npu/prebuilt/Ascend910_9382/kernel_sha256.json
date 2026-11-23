@@ -117,6 +117,6 @@
     "joyo_ec_owner_map_f32_b256_rt_c48.npubin":  "a71d167d06c226c1a84377c1d46154c60c2fa6853c15721f28d89e75dee015a8",
     "joyo_ec_owner_mask_thresholds_f32_rt_c48.json":  "7fcc3a2fc8969c3a49e92a3c93857c4c226a6783529149951bc7d4bfe3c16e4c",
     "joyo_ec_owner_mask_thresholds_f32_rt_c48.npubin":  "45d13176ffe15121cc36bb4354f3b2740f871cf8d49d506c696aaa26e6c7f330",
-    "joyo_ec_owner_statistics_f32_b64_rt_c48.json":  "bc364c69382c505ad563b831be9445a0755222127aa01df1975c68cfe14e5c24",
-    "joyo_ec_owner_statistics_f32_b64_rt_c48.npubin":  "513a3de9786c44c050ac3f58f9dcc15fc4ab1d3d0d68801b9f9062df97f6577c"
+    "joyo_ec_owner_statistics_f32_b64_rt_c48.json":  "eb148695f01380aebe46880bb288166a5f6fc7b264e736df2c17bdaa99b1c836",
+    "joyo_ec_owner_statistics_f32_b64_rt_c48.npubin":  "9111a7e609db6f5b77137d2cbf0d4e8621145fa8bc2ea1db2eba8903daca2b4a"
 }

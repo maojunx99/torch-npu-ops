@@ -42,7 +42,9 @@ def run_stats(inp, owners, local_experts, rt, sums, counts):
     fn = (jv.joyo_ec_owner_statistics_f32_b64_rt_c48 if rt
           else jv.joyo_ec_owner_statistics_f32_b64_c48)
     grid = ((inp["local_rows"] + 63) // 64,)
-    args = [inp["gate"], inp["tau"], inp["tie"], inp["sid"], sums, counts,
+    # The runtime-EP AOT entry takes the model's int32 sample IDs.
+    sample_ids = inp["sid"].to(torch.int32) if rt else inp["sid"]
+    args = [inp["gate"], inp["tau"], inp["tie"], sample_ids, sums, counts,
             inp["local_rows"], inp["first"], inp["rows"]]
     if rt:
         args += [owners, local_experts]
