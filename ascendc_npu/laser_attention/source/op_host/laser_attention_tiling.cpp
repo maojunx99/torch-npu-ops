@@ -15,6 +15,9 @@
  */
 
 #include "laser_attention_tiling.h"
+#include "../op_kernel/laser_attention_layout.h"
+
+#include <cstring>
 
 #include <string>
 #include <cinttypes>
@@ -151,6 +154,7 @@ ge::graphStatus LaserAttentionTiling::Tiling4LaserAttention(gert::TilingContext 
     }
     const auto pScale = context->GetAttrs()->GetAttrPointer<float>(0);
     const auto pHeadNum = context->GetAttrs()->GetAttrPointer<int32_t>(1);
+    const auto inputLayout = context->GetAttrs()->GetAttrPointer<char>(2);
     const auto pre_tokens = context->GetAttrs()->GetAttrPointer<int32_t>(4);
     const auto isHighPrecision = context->GetAttrs()->GetAttrPointer<bool>(6);
     if (pScale == nullptr || pHeadNum == nullptr || pre_tokens == nullptr || isHighPrecision == nullptr) {
@@ -205,8 +209,32 @@ ge::graphStatus LaserAttentionTiling::Tiling4LaserAttention(gert::TilingContext 
     tilingData.set_windowLen(windowLen);
     tilingData.set_isHighPrecision(*isHighPrecision);
 
-    DoTiling(context);
+    const auto status = DoTiling(context);
+    if (status != ge::GRAPH_SUCCESS) {
+        return status;
+    }
 
+    const auto query = context->GetInputTensor(0);
+    if (query == nullptr) {
+        return ge::GRAPH_FAILED;
+    }
+    constexpr int32_t minCompactRows = 32768;
+    constexpr int32_t maxCompactRows = 147456;
+    constexpr int32_t rowAlignment = 256;
+    const int32_t activeAic = tilingData.get_coreNumPerGroup() * tilingData.get_coreGroupNum();
+    const bool compact = query->GetDataType() == ge::DT_BF16 && activeAic == 24 &&
+        batchSize == 1 && headNum == 3 && queryDim == headNum && keyDim == 1 && headGroupSize == 3 &&
+        headDim == 128 && kSeqLength == qSeqLength && vSeqLength == kSeqLength &&
+        qSeqLength >= minCompactRows && qSeqLength <= maxCompactRows && qSeqLength % rowAlignment == 0 &&
+        !isTriangle && sparseMode == 0 && windowLen >= 0 && windowLen < rowAlignment;
+    const bool packedKey = inputLayout != nullptr &&
+        std::strcmp(inputLayout, LaserAttentionLayout::PACKED_KEY_LAYOUT) == 0;
+    if (packedKey && !compact) {
+        return ge::GRAPH_FAILED;
+    }
+    const auto mode = !compact ? LaserAttentionLayout::LEGACY_ND :
+        (packedKey ? LaserAttentionLayout::COMPACT_KEY_NZ : LaserAttentionLayout::COMPACT_ND);
+    tilingData.set_compactMode(mode);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -215,7 +243,9 @@ static ge::graphStatus LaserAttentionTilingFunc(gert::TilingContext *context) {
         return ge::GRAPH_FAILED;
     }
     LaserAttentionTiling tiling;
-    tiling.Tiling4LaserAttention(context);
+    if (tiling.Tiling4LaserAttention(context) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     // set block_dim & workspace
     const auto platformInfo = context->GetPlatformInfo();

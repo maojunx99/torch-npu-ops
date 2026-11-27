@@ -13,8 +13,19 @@
 #include "lib/matmul_intf.h"
 #include "CubeForward.h"
 #include "VectorForward.h"
+#include "laser_attention_layout.h"
 
 using namespace AscendC;
+
+namespace {
+__aicore__ inline int32_t CompactDiagonalStoreRows(int32_t qRows, int32_t kvRows, int32_t kvTailMask) {
+    // This entry has been calibrated for BF16 compact GQA on Ascend 910_93.
+    if (qRows == 125440 && kvRows == 125440 && kvTailMask == 210) {
+        return 32;
+    }
+    return 16;
+}
+}
 
 extern "C" __global__ __aicore__ void laser_attention(__gm__ uint8_t *__restrict__ q_gm,
     __gm__ uint8_t *__restrict__ k_gm, __gm__ uint8_t *__restrict__ v_gm, __gm__ uint8_t *__restrict__ atten_mask_gm,
@@ -42,6 +53,10 @@ extern "C" __global__ __aicore__ void laser_attention(__gm__ uint8_t *__restrict
     int32_t maskSeqLength = tiling_data->maskSeqLength; // attention mask 的 length
     float scale = tiling_data->scale;
     auto aicNum = y * f;
+
+    const int32_t compactMode = tiling_data->compactMode;
+    const bool compact_diagonal = compactMode == LaserAttentionLayout::COMPACT_ND ||
+        compactMode == LaserAttentionLayout::COMPACT_KEY_NZ;
 
     // 尽量限制在192kb以下
     __gm__ float *__restrict__ gm_attention_out = (__gm__ float *__restrict__)attention_out_gm; // cube最后的输出
@@ -72,12 +87,22 @@ extern "C" __global__ __aicore__ void laser_attention(__gm__ uint8_t *__restrict
 #endif
     op.Init(q_gm, k_gm, v_gm, score_gm, gm_attention_out, gm_rowsum_diag, gm_rowmax_diag, softmax_log_max_sum, y, f, b,
         n, s1, s2, d, g, qkTriangle, sparseMode, windowLen, attention_out_gm);
+    if (compact_diagonal) {
+        op.EnableCompactDiagonal(compactMode == LaserAttentionLayout::COMPACT_KEY_NZ);
+    }
     op.Run();
 #elif __DAV_C220_VEC__
     VectorForward<half, false, half> op;
     op.Init(q_gm, k_gm, v_gm, atten_mask_gm, score_gm, gm_attention_out, softmax_log_max_sum, gm_rowsum_diag,
         gm_rowmax_diag, s1, s2, n, b, y, qkTriangle, windowLen / BASE_BLOCK_SIDE_LEN, maskSeqLength, scale, windowLen);
     op.SetHighPrecision(true);
-    op.Run();
+    if (compact_diagonal) {
+        op.EnableCompactDiagonal();
+        if (CompactDiagonalStoreRows(s1, s2, windowLen) == 32) {
+            op.Run<32>();
+            return;
+        }
+    }
+    op.Run<16>();
 #endif
 }

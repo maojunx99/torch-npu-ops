@@ -42,6 +42,11 @@ template <typename TYPE, bool IF_BF16, typename WORKSPACE_TYPE> class CubeForwar
         int32_t D, int32_t nG, int32_t qk_triangle, int32_t sparseMode, int32_t window_length,
         __gm__ uint8_t *gm_final);
     __aicore__ inline void Run();
+    __aicore__ inline void EnableCompactDiagonal(bool packedKey)
+    {
+        compact_diagonal_ = true;
+        packed_key_ = packedKey;
+    }
     __aicore__ inline void PresetFlag();
     __aicore__ inline void ClearFlag();
 
@@ -54,6 +59,7 @@ template <typename TYPE, bool IF_BF16, typename WORKSPACE_TYPE> class CubeForwar
     __aicore__ __inline__ void cube1_base_matmul(__cbuf__ TYPE *l1_a, __cbuf__ TYPE *l1_b,
         __gm__ WORKSPACE_TYPE *gm_out, int32_t ky, int32_t out_put_matrix_line_strid, bool upper_right_flag);
 
+    __aicore__ __inline__ void StageDiagOperands(Addr_Matmul_Fp32 addr, int32_t slot);
     __aicore__ __inline__ void matmul_fp32(Addr_Matmul_Fp32 addr, int32_t ping_flag, bool copy_out, int32_t ky_idx);
 
     __aicore__ __inline__ void diag_matmul(__gm__ float *gm_base, __gm__ float *gm_diag, int32_t ky, bool copy_out);
@@ -149,6 +155,8 @@ template <typename TYPE, bool IF_BF16, typename WORKSPACE_TYPE> class CubeForwar
     int32_t column_per_core;
     int32_t column_remain;
 
+    bool compact_diagonal_ = false;
+    bool packed_key_ = false;
     bool isHighPrecision = true;
     bool is_syn = false;
     int32_t last_idx = 0;
@@ -347,22 +355,45 @@ __aicore__ __inline__ void CubeForward<TYPE, IF_BF16, WORKSPACE_TYPE>::cube2_mat
 }
 
 template <typename TYPE, bool IF_BF16, typename WORKSPACE_TYPE>
+__aicore__ __inline__ void CubeForward<TYPE, IF_BF16, WORKSPACE_TYPE>::StageDiagOperands(
+    Addr_Matmul_Fp32 addr, int32_t slot)
+{
+    auto l1a_buf = slot ? l1_local_diag_ping_ : l1_local_diag_pong_;
+    auto l1b_buf = slot ? l1_local_attention_ping_ : l1_local_attention_pong_;
+    // An 8x8 FP32 ND block is already one small-C0 NZ block in GM.
+    constexpr uint16_t burst_blocks = DIAG_BLOCK_ELEMS * sizeof(float) / 32;
+    constexpr uint16_t dst_gap = DIAG_TILE_ROWS * DIAG_C0 * sizeof(float) / 32;
+    AscendC::GlobalTensor<float> packed;
+    packed.SetGlobalBuffer(addr.left, DIAG_TILE_ROWS * DIAG_C0);
+    AscendC::LocalTensor<float> diagonal(AscendC::TPosition::A1,
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(l1a_buf)), DIAG_TILE_ELEMS);
+    AscendC::DataCopy(diagonal, packed,
+        AscendC::DataCopyParams{DIAG_TILE_ROWS / DIAG_C0, burst_blocks, 0, dst_gap});
+    constexpr int R0 = 16;
+    copy_gm_to_cbuf_multi_nd2nz_b32s(l1b_buf, addr.right, 0, 128 / 16, R0, 128, R0 * 128, 128, R0, 1, R0 * 128);
+    set_flag(PIPE_MTE2, PIPE_MTE1, slot ? EVENT_ID4 : EVENT_ID5);
+}
+
+template <typename TYPE, bool IF_BF16, typename WORKSPACE_TYPE>
 __aicore__ __inline__ void CubeForward<TYPE, IF_BF16, WORKSPACE_TYPE>::matmul_fp32(
     Addr_Matmul_Fp32 addr, int32_t ping_flag, bool copy_out, int32_t ky_idx) {
     auto l0_c_buf = ky_idx == 0 ? l0_c_pong_ : l0_c_ping_;
     __cbuf__ float *l1a_buf = ping_flag ? l1_local_diag_ping_ : l1_local_diag_pong_;
     __cbuf__ float *l1b_buf = ping_flag ? l1_local_attention_ping_ : l1_local_attention_pong_;
 
-    set_flag(PIPE_MTE1, PIPE_MTE2, EVENT_ID7);
-    wait_flag(PIPE_MTE1, PIPE_MTE2, EVENT_ID7);
-
-    copy_gm_to_cbuf_multi_nd2nz_b32s(l1a_buf, addr.left, 0, 1, 128, 128, 0, 128, 128, 1, 0);
-    constexpr int R0 = 16;
-    copy_gm_to_cbuf_multi_nd2nz_b32s(l1b_buf, addr.right, 0, 128 / 16, R0, 128, R0 * 128, 128, R0, 1, R0 * 128);
+    if (compact_diagonal_) {
+        wait_flag(PIPE_MTE2, PIPE_MTE1, ping_flag ? EVENT_ID4 : EVENT_ID5);
+    } else {
+        set_flag(PIPE_MTE1, PIPE_MTE2, EVENT_ID7);
+        wait_flag(PIPE_MTE1, PIPE_MTE2, EVENT_ID7);
+        copy_gm_to_cbuf_multi_nd2nz_b32s(l1a_buf, addr.left, 0, 1, 128, 128, 0, 128, 128, 1, 0);
+        constexpr int R0 = 16;
+        copy_gm_to_cbuf_multi_nd2nz_b32s(l1b_buf, addr.right, 0, 128 / 16, R0, 128, R0 * 128, 128, R0, 1, R0 * 128);
+        set_flag(PIPE_MTE2, PIPE_MTE1, EVENT_ID7);
+        wait_flag(PIPE_MTE2, PIPE_MTE1, EVENT_ID7);
+    }
 
     int32_t ca_loops = 128 / 16;
-    set_flag(PIPE_MTE2, PIPE_MTE1, EVENT_ID7);
-    wait_flag(PIPE_MTE2, PIPE_MTE1, EVENT_ID7);
     set_flag(PIPE_M, PIPE_MTE1, EVENT_ID7);
     wait_flag(PIPE_M, PIPE_MTE1, EVENT_ID7);
 
@@ -411,6 +442,15 @@ __aicore__ __inline__ void CubeForward<TYPE, IF_BF16, WORKSPACE_TYPE>::diag_matm
     set_flag(PIPE_FIX, PIPE_MTE2, EVENT_ID7);
     wait_flag(PIPE_FIX, PIPE_MTE2, EVENT_ID7);
 
+    if (compact_diagonal_) {
+        set_flag(PIPE_MTE1, PIPE_MTE2, EVENT_ID7);
+        wait_flag(PIPE_MTE1, PIPE_MTE2, EVENT_ID7);
+        // Each operand pair has its own L1 bank. MTE2 can load the second
+        // pair while MTE1/Cube consumes the first.
+        StageDiagOperands({gm_diag, gm_base, gm_base}, 1);
+        StageDiagOperands({gm_diag + BASE_BLOCK_SIZE, gm_base + BASE_BLOCK_SIZE,
+            gm_base + BASE_BLOCK_SIZE}, 0);
+    }
     for (int32_t y = 0; y < 2; y++) {
         Addr_Matmul_Fp32 addr;
         int32_t offset = y * BASE_BLOCK_SIZE;
@@ -468,18 +508,28 @@ __aicore__ __inline__ void CubeForward<TYPE, IF_BF16, WORKSPACE_TYPE>::cube1_mat
 
                 wait_flag(PIPE_MTE1, PIPE_MTE2, ping_pong_flag_l1_b_);
 
-                // Load B to L1
-                copy_gm_to_cbuf_multi_nd2nz_b16(l1_b, gm_b + n_index * l1_n_size_ * k_,
-                    0, // sid
-                    1, // ndNum
-                    l1_k_size_, // nValue   实际拷贝的行数
-                    l1_n_size_, // dValue   实际拷贝的列数
-                    0, // srcNdMatrixStride, unused
-                    l1_n_size_, // srcDValue 大矩阵的列数
-                    l1_k_size_, // dstNzC0Stride 目标行数
-                    1, // dstNzNStride  目标行之间间隔（1为连续）
-                    0 // dstNzMatrixStride, unused
-                );
+                // BNSD_KNZ provides each 128-row K tile in L1 NZ order.
+                if (packed_key_) {
+                    constexpr uint32_t elements = SIZE_128 * SIZE_128;
+                    AscendC::GlobalTensor<TYPE> source;
+                    source.SetGlobalBuffer(gm_b + n_index * elements, elements);
+                    AscendC::LocalTensor<TYPE> tile(AscendC::TPosition::B1,
+                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(l1_b)), elements);
+                    AscendC::DataCopy(tile, source, elements);
+                } else {
+                    // Load B to L1
+                    copy_gm_to_cbuf_multi_nd2nz_b16(l1_b, gm_b + n_index * l1_n_size_ * k_,
+                        0, // sid
+                        1, // ndNum
+                        l1_k_size_, // nValue   实际拷贝的行数
+                        l1_n_size_, // dValue   实际拷贝的列数
+                        0, // srcNdMatrixStride, unused
+                        l1_n_size_, // srcDValue 大矩阵的列数
+                        l1_k_size_, // dstNzC0Stride 目标行数
+                        1, // dstNzNStride  目标行之间间隔（1为连续）
+                        0 // dstNzMatrixStride, unused
+                    );
+                }
 
                 set_flag(PIPE_MTE2, PIPE_MTE1, ping_pong_flag_l1_b_);
                 wait_flag(PIPE_MTE2, PIPE_MTE1, ping_pong_flag_l1_b_);
@@ -614,6 +664,13 @@ __aicore__ inline void CubeForward<TYPE, IF_BF16, WORKSPACE_TYPE>::Run() {
     uint64_t sync_config;
     is_syn = true;
     auto Z = address.get_total_rounds();
+    if (compact_diagonal_) {
+        // These two L1 slots are exclusive to diagonal operands. Off-diagonal blocks
+        // remain zero across all KV sections and both kinds of rescale.
+        constexpr uint32_t start = 256 * 1024;
+        AscendC::LocalTensor<float> slots(AscendC::TPosition::A1, start, 2 * DIAG_TILE_ELEMS);
+        AscendC::InitConstValue<float>(slots, {2, DIAG_TILE_ELEMS * sizeof(float) / 32, 0, 0.0f});
+    }
     PresetFlag();
 
     if (Z == 1) {
