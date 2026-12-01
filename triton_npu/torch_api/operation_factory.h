@@ -16,11 +16,7 @@
 
 #pragma once
 
-#include <algorithm>
-#include <array>
 #include <memory>
-#include <mutex>
-#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 
@@ -203,40 +199,6 @@ class OperationFactory final {
     return get_or_create_with_name<SplitRmsnormRopeOp>(kernel_name);
   }
 
-  JoyoV2Op& joyo_v2(const std::string& kernel_name) {
-    static constexpr std::array<std::string_view, 12> names{
-        "joyo_ec_owner_mask_thresholds_f32_rt_c48",
-        "joyo_ec_owner_statistics_f32_b64_rt_c48",
-        "joyo_ec_owner_map_f32_b256_rt_c48",
-        "joyo_rms_modulate_d6144",
-        "joyo_rms_gate_residual_d6144",
-        "joyo_rms_sandwich_d6144",
-        "joyo_rms_plain_d6144",
-        "joyo_rms_residual_d6144",
-        "joyo_rms_residual_rms_d6144",
-        "joyo_expert_swiglu_d4096",
-        "joyo_shared_swiglu_d8192",
-        "joyo_ec_normalize_f32_b1024_c48",
-    };
-    CHECK(std::find(names.begin(), names.end(), kernel_name) != names.end());
-    std::lock_guard<std::mutex> lock(joyo_mutex_);
-    auto& operation = get_or_create_with_name<JoyoV2Op>(kernel_name);
-    auto& registry = KernelRegistry::get_instance();
-    if (!registry.is_kernel_registered(kernel_name)) {
-      const std::string path = resolve_npubin_path_by_kernel(kernel_name);
-      CHECK(!path.empty());
-      CHECK(registry.register_kernel(kernel_name, path));
-      int64_t workspace_size = -1;
-      int64_t lock_init_value = 0;
-      int64_t lock_num = -1;
-      CHECK(registry.get_kernel_workspace_config(
-          kernel_name, workspace_size, lock_init_value, lock_num));
-      CHECK_LE(workspace_size, 0);
-      CHECK_LE(lock_num, 0);
-    }
-    return operation;
-  }
-
  private:
   OperationFactory() = default;
 
@@ -268,7 +230,6 @@ class OperationFactory final {
     return raw[0];
   }
 
-  std::mutex joyo_mutex_;
   std::unordered_map<std::string, std::unique_ptr<OperationBase>> ops_;
 };
 

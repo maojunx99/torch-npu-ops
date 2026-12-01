@@ -222,10 +222,4 @@ class SplitRmsnormRopeOp final : public OperationBase {
       : OperationBase(std::move(kernel_name)) {}
 };
 
-class JoyoV2Op final : public OperationBase {
- public:
-  explicit JoyoV2Op(std::string kernel_name)
-      : OperationBase(std::move(kernel_name)) {}
-};
-
 }  // namespace xllm::kernel::npu

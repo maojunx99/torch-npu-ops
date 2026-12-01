@@ -24,9 +24,6 @@ set(TRITON_NPU_API_SRCS
   triton_npu/torch_api/npu_triton_rope_inplace.cpp
   triton_npu/torch_api/npu_triton_fused_gdn_gating.cpp
   triton_npu/torch_api/npu_triton_layernorm_fwd.cpp
-  triton_npu/torch_api/npu_triton_fused_rmsnorm.cpp
-  triton_npu/torch_api/npu_triton_ec_normalize_weights.cpp
-  triton_npu/torch_api/npu_triton_ec_routing.cpp
   triton_npu/torch_api/npu_triton_causal_conv1d_update.cpp
   triton_npu/torch_api/npu_triton_causal_conv1d_update_v2.cpp
   triton_npu/torch_api/npu_triton_recurrent_gated_delta_rule.cpp
