@@ -530,67 +530,6 @@ def joyo_rms_residual_rms_d6144(X: tl.tensor, RESIDUAL: tl.tensor, W: tl.tensor,
     _rms_plain_tiled(X, RESIDUAL, W, NEXT_W, H, Y, rows, cores, 2)
 
 
-@triton.jit(do_not_specialize=['first','rows','local_rows','capacity'])
-def joyo_ec_owner_mask_thresholds_f32_c48(VALUES,IDS,KEPT,START,END,MASK,TAU,TIE,first,
-                              rows,local_rows,capacity):
-    expert=tl.program_id(0);tile=tl.program_id(1)
-    column=tile*1024+tl.arange(0,1024);valid=column<capacity
-    source=tl.load(KEPT+column,valid,other=0).to(tl.int32)
-    token=tl.load(IDS+expert*rows+source,valid,other=-1).to(tl.int32)
-    owned=(token>=first)&(token<tl.minimum(first+local_rows,rows))
-    tl.store(MASK+expert*capacity+column,owned,valid)
-    if tile==0:
-        for segment in range(2):
-            start=tl.load(START+segment);end=tl.load(END+segment)
-            cutoff=tl.load(VALUES+expert*rows+tl.maximum(end-1,0))
-            next_column=tl.minimum(end,rows-1)
-            next_value=tl.load(VALUES+expert*rows+next_column)
-            next_token=tl.load(IDS+expert*rows+next_column).to(tl.int32)
-            cutoff_token=tl.where((next_value==cutoff)&(end<rows),next_token,2147483647)
-            tl.store(TAU+segment*48+expert,tl.where(end>start,cutoff,float('inf')))
-            tl.store(TIE+segment*48+expert,tl.where(end>start,cutoff_token,0))
-
-@triton.jit(do_not_specialize=['first','elements','rows','capacity','BLOCKS'])
-def joyo_ec_owner_map_f32_b256_c48(GATE,IDS,KEPT,POSITIONS,LOCAL_IDS,RAW,METADATA,
-                               BLOCK_COUNTS,first,elements,rows,capacity,BLOCKS):
-    block=tl.program_id(0);position=block*256+tl.arange(0,256)
-    active=position<elements
-    origin=tl.load(POSITIONS+position,active,other=0).to(tl.int32)
-    expert=origin//capacity;slot=origin%capacity
-    column=tl.load(KEPT+slot,active,other=0).to(tl.int32)
-    token=tl.load(IDS+expert*rows+column,active,other=0).to(tl.int32)
-    raw=tl.load(GATE+token*48+expert,active,other=0.0)
-    tl.store(LOCAL_IDS+position,(token-first).to(tl.int64),active)
-    tl.store(RAW+position,raw,active)
-    tl.store(METADATA+position*2,(expert%3).to(tl.int64),active)
-    tl.store(METADATA+position*2+1,slot.to(tl.int64),active)
-    destination=expert//3
-    for rank in range(16):
-        count=tl.sum((active&(destination==rank)).to(tl.int32),0)
-        tl.store(BLOCK_COUNTS+rank*BLOCKS+block,count)
-
-@triton.jit(do_not_specialize=["rows","first","valid"])
-def joyo_ec_owner_statistics_f32_b64_c48(GATE, TAU, TIE, SID, SUMS, COUNTS,
-                     rows, first, valid):
-    token = tl.program_id(0) * 64 + tl.arange(0, 64)
-    active = (token < rows) & (first + token < valid)
-    global_token = first + token
-    sample = tl.load(SID + global_token, active, other=0)
-    total = tl.full((64,), 0.0, tl.float32)
-    count = tl.full((64,), 0.0, tl.float32)
-    # Same ascending expert order and FP32 add boundaries as _sum.
-    for expert in range(48):
-        gate = tl.load(GATE + global_token * 48 + expert, active, other=0.0)
-        tau = tl.load(TAU + sample * 48 + expert, active, other=float('inf'))
-        tie = tl.load(TIE + sample * 48 + expert, active, other=0)
-        key = gate - sample.to(tl.float32) * 2.0
-        selected = (key > tau) | ((key == tau) & (global_token < tie))
-        total = total + tl.where(selected & active, gate, 0.0)
-        count = count + (selected & active).to(tl.float32)
-    tl.store(SUMS + token, total, token < rows)
-    tl.store(COUNTS + token, count, token < rows)
-
-
 # Runtime-EP variants: owners/local_experts are appended as the last two int32
 # scalars. kMask/kStatistics do not consume them but keep the same ABI as kMap.
 @triton.jit(do_not_specialize=['first', 'rows', 'local_rows', 'capacity',

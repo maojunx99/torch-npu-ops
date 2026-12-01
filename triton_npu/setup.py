@@ -140,12 +140,6 @@ def compute_fingerprint(script_dir: str) -> str:
         hasher.update(b"FILE:setup.py\n")
         hasher.update(setup_py.read_bytes())
 
-    # This AOT driver controls the argument types of the Joyo routing kernels.
-    joyo_routing_driver = Path(script_dir) / "test_joyo_routing.py"
-    if joyo_routing_driver.exists():
-        hasher.update(b"FILE:test_joyo_routing.py\n")
-        hasher.update(joyo_routing_driver.read_bytes())
-
     hasher.update(f"PYTHON:{platform.python_version()}\n".encode())
     try:
         import torch

@@ -204,10 +204,7 @@ class OperationFactory final {
   }
 
   JoyoV2Op& joyo_v2(const std::string& kernel_name) {
-    static constexpr std::array<std::string_view, 15> names{
-        "joyo_ec_owner_mask_thresholds_f32_c48",
-        "joyo_ec_owner_statistics_f32_b64_c48",
-        "joyo_ec_owner_map_f32_b256_c48",
+    static constexpr std::array<std::string_view, 12> names{
         "joyo_ec_owner_mask_thresholds_f32_rt_c48",
         "joyo_ec_owner_statistics_f32_b64_rt_c48",
         "joyo_ec_owner_map_f32_b256_rt_c48",
